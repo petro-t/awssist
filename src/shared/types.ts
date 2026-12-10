@@ -114,6 +114,10 @@ export interface EcsContainerRef {
   lastStatus?: string;
 }
 
+// Every resource on the Resources tab carries a `labelKey` — a stable id
+// (the ARN where AWS provides one) under which the user's custom label is
+// stored in ~/.aws/awssist.json.
+
 export interface RdsClusterRef {
   identifier: string;
   engine: string;
@@ -121,15 +125,81 @@ export interface RdsClusterRef {
   endpoint?: string;
   readerEndpoint?: string;
   port: number;
+  labelKey: string;
+}
+
+/** Standalone RDS DB instance (not part of an Aurora/Multi-AZ cluster). */
+export interface RdsInstanceRef {
+  identifier: string;
+  engine: string;
+  status: string;
+  instanceClass?: string;
+  endpoint?: string;
+  port: number;
+  labelKey: string;
+}
+
+export interface RdsProxyEndpointRef {
+  name: string;
+  host: string;
+  /** READ_WRITE or READ_ONLY. */
+  role: string;
+  status: string;
+  isDefault: boolean;
+  labelKey: string;
+}
+
+export interface RdsProxyRef {
+  name: string;
+  engineFamily: string;
+  status: string;
+  port: number;
+  endpoints: RdsProxyEndpointRef[];
 }
 
 export interface ElastiCacheNodeRef {
   cacheClusterId: string;
+  cacheNodeId?: string;
   engine: string;
   status: string;
   endpoint?: string;
   port: number;
   subnetGroup?: string;
+  labelKey: string;
+}
+
+export interface RedshiftRef {
+  identifier: string;
+  kind: 'provisioned' | 'serverless';
+  status: string;
+  endpoint?: string;
+  port: number;
+  nodeType?: string;
+  numberOfNodes?: number;
+  labelKey: string;
+}
+
+export interface MqEndpointRef {
+  /** URL scheme as AWS reports it (amqps, ssl, mqtt+ssl, wss, https …). */
+  protocol: string;
+  host: string;
+  port: number;
+  url: string;
+  /** True for the web console endpoint. */
+  console?: boolean;
+}
+
+export interface MqBrokerRef {
+  brokerId: string;
+  name: string;
+  engineType: string;
+  engineVersion?: string;
+  state: string;
+  deploymentMode?: string;
+  publiclyAccessible?: boolean;
+  /** One entry per broker instance (active/standby or cluster nodes). */
+  instances: { ipAddress?: string; endpoints: MqEndpointRef[] }[];
+  labelKey: string;
 }
 
 export interface EcrRepositoryRef {
@@ -233,7 +303,14 @@ export interface AwssistApi {
   // RDS / Redis
   listRdsClusters(profile: string, region: string): Promise<RdsClusterRef[]>;
   listElastiCacheNodes(profile: string, region: string): Promise<ElastiCacheNodeRef[]>;
+  listRdsInstances(profile: string, region: string): Promise<RdsInstanceRef[]>;
+  listRdsProxies(profile: string, region: string): Promise<RdsProxyRef[]>;
+  listRedshift(profile: string, region: string): Promise<RedshiftRef[]>;
+  listMqBrokers(profile: string, region: string): Promise<MqBrokerRef[]>;
   listBastions(profile: string, region: string): Promise<Ec2InstanceRef[]>;
+  // Custom labels for resources, keyed by RdsClusterRef.labelKey etc.
+  listResourceLabels(): Promise<Record<string, string>>;
+  setResourceLabel(key: string, label: string | undefined): Promise<void>;
   listEc2Instances(profile: string, region: string): Promise<Ec2InstanceRef[]>;
   ssmStartSession(profile: string, region: string, instanceId: string, name?: string): Promise<void>;
 
@@ -248,6 +325,10 @@ export interface AwssistApi {
   startTunnel(req: TunnelRequest): Promise<TunnelStatus>;
   stopTunnel(id: string): Promise<void>;
   listTunnels(): Promise<TunnelStatus[]>;
+  /** Re-run a failed tunnel with the same parameters; returns the new tunnel. */
+  retryTunnel(id: string): Promise<TunnelStatus>;
+  /** Remove a failed/stopped tunnel from the list. */
+  dismissTunnel(id: string): Promise<void>;
 
   // Events (subscribe)
   onTunnelUpdate(cb: (status: TunnelStatus) => void): () => void;

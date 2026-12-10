@@ -20,7 +20,7 @@ const TABS: { id: Tab; label: string; Icon: typeof Boxes }[] = [
   { id: 'ecs', label: 'ECS', Icon: Boxes },
   { id: 'ecr', label: 'ECR', Icon: Package },
   { id: 'tunnels', label: 'Tunnels', Icon: Network },
-  { id: 'resources', label: 'RDS / Redis', Icon: Database },
+  { id: 'resources', label: 'Databases & MQ', Icon: Database },
   { id: 'settings', label: 'Settings', Icon: Settings },
 ];
 
