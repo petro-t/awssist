@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ChildProcess, spawn } from 'node:child_process';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { BrowserWindow, ipcMain } from 'electron';
 import { makeCredentialsProvider } from '../aws/credentials';
 import type { TunnelRequest, TunnelStatus } from '@shared/types';
@@ -49,6 +49,50 @@ async function probePort(port: number): Promise<{ ok: true } | { ok: false; reas
     probe.listen(port, '127.0.0.1');
   });
 }
+
+/**
+ * The bind probe above isn't enough on macOS/BSD: Node binds with SO_REUSEADDR,
+ * so 127.0.0.1:<port> binds fine even when another process listens on the
+ * wildcard address (*:<port>) or on ::1 — and session-manager-plugin then
+ * fails to bind and loops. Actually connecting catches those listeners.
+ */
+function probeConnect(host: string, port: number, timeoutMs = 400): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = createConnection({ host, port });
+    const finish = (inUse: boolean): void => {
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(inUse);
+    };
+    sock.setTimeout(timeoutMs, () => finish(false));
+    sock.once('connect', () => finish(true));
+    sock.once('error', () => finish(false));
+  });
+}
+
+async function checkPortFree(port: number): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const [v4, v6] = await Promise.all([probeConnect('127.0.0.1', port), probeConnect('::1', port)]);
+  if (v4 || v6) {
+    return {
+      ok: false,
+      reason:
+        `Local port ${port} is already in use (something is accepting connections on ${v4 ? '127.0.0.1' : '[::1]'}:${port}). ` +
+        `Stop whatever is bound to it — or pick a different local port and retry.`,
+    };
+  }
+  return probePort(port);
+}
+
+/** How long a tunnel may sit in "starting" before we give up. No auto-retry. */
+const STARTUP_TIMEOUT_MS = 5_000;
+
+/**
+ * Output that means the session can never come up. session-manager-plugin
+ * keeps retrying on its own after a failed local bind instead of exiting, so
+ * we kill it on the first sign of trouble and leave retrying to the user.
+ */
+const FATAL_STARTUP_OUTPUT = /address already in use|bind: |retrying|reconnect|unable to start|cannot perform start session/i;
+const FATAL_RUNNING_OUTPUT = /address already in use|bind: /i;
 
 interface Tunnel {
   status: TunnelStatus;
@@ -114,6 +158,13 @@ function killTunnelTree(t: Tunnel): void {
   }, 3000);
 }
 
+function fail(tunnel: Tunnel, reason: string): TunnelStatus {
+  tunnel.status.state = 'error';
+  tunnel.status.error = reason;
+  broadcast(snapshot(tunnel));
+  return snapshot(tunnel);
+}
+
 async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
   const id = randomUUID();
   const status: TunnelStatus = {
@@ -132,21 +183,24 @@ async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
   tunnels.set(id, tunnel);
   broadcast(snapshot(tunnel));
 
-  // Pre-flight port probe. Fail fast and cleanly when the port is taken — the
-  // alternative is `aws ssm start-session` hanging indefinitely in "starting".
-  const probe = await probePort(req.localPort);
-  if (!probe.ok) {
-    status.state = 'error';
-    status.error = probe.reason;
-    broadcast(snapshot(tunnel));
-    // Auto-drop the entry from the registry shortly so the Tunnels tab doesn't
-    // accumulate errored rows the user has to click to clear.
-    setTimeout(() => {
-      tunnels.delete(id);
-      broadcastRemoval(id);
-    }, 8000);
-    return snapshot(tunnel);
+  // Pre-flight port checks. Fail fast and cleanly when the port is taken — the
+  // alternative is `aws ssm start-session` hanging/retrying in "starting".
+  // Errored entries stay in the registry until the user retries or dismisses.
+  const clash = Array.from(tunnels.values()).find(
+    (t) =>
+      t.status.id !== id &&
+      t.status.localPort === req.localPort &&
+      (t.status.state === 'starting' || t.status.state === 'running'),
+  );
+  if (clash) {
+    return fail(
+      tunnel,
+      `Local port ${req.localPort} is already used by the AWSsist tunnel "${clash.status.label}". ` +
+        `Stop that tunnel or pick a different local port and retry.`,
+    );
   }
+  const probe = await checkPortFree(req.localPort);
+  if (!probe.ok) return fail(tunnel, probe.reason);
 
   const args = [
     'ssm',
@@ -176,11 +230,10 @@ async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
     };
     if (creds.sessionToken) credentialEnv.AWS_SESSION_TOKEN = creds.sessionToken;
   } catch (err) {
-    status.state = 'error';
-    status.error =
-      err instanceof Error ? err.message : `Failed to resolve credentials for ${req.profile}`;
-    broadcast(snapshot(tunnel));
-    return snapshot(tunnel);
+    return fail(
+      tunnel,
+      err instanceof Error ? err.message : `Failed to resolve credentials for ${req.profile}`,
+    );
   }
 
   // Start from our own env, drop any inherited profile selection, then layer in
@@ -200,17 +253,33 @@ async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
   status.pid = proc.pid;
 
   let bootBuffer = '';
+  const tail = (): string => bootBuffer.split('\n').slice(-5).join('\n').trim();
+
+  // Give up on the first fatal line rather than letting the plugin retry.
+  const checkFatal = (): void => {
+    if (bootBuffer.length > 16_384) bootBuffer = bootBuffer.slice(-8_192);
+    const pattern =
+      status.state === 'starting' ? FATAL_STARTUP_OUTPUT : status.state === 'running' ? FATAL_RUNNING_OUTPUT : null;
+    if (pattern && pattern.test(bootBuffer)) {
+      status.state = 'error';
+      status.error = tail() || `Tunnel failed on local port ${req.localPort}.`;
+      broadcast(snapshot(tunnel));
+      killTunnelTree(tunnel);
+    }
+  };
+
   proc.stdout?.on('data', (chunk: Buffer) => {
-    const text = chunk.toString();
-    bootBuffer += text;
+    bootBuffer += chunk.toString();
     // session-manager-plugin prints "Waiting for connections..." when bound.
     if (status.state === 'starting' && /Waiting for connections/i.test(bootBuffer)) {
       status.state = 'running';
       broadcast(snapshot(tunnel));
     }
+    checkFatal();
   });
   proc.stderr?.on('data', (chunk: Buffer) => {
     bootBuffer += chunk.toString();
+    checkFatal();
   });
 
   proc.on('error', (err) => {
@@ -219,20 +288,19 @@ async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
     broadcast(snapshot(tunnel));
   });
 
-  // Safety net: if the process is still in "starting" 30 s in (no "Waiting for
-  // connections" line, no exit), treat as failure and tear it down. Covers the
-  // rare case where the CLI hangs without printing a usable error.
+  // Hard startup deadline: if there's no "Waiting for connections" line within
+  // STARTUP_TIMEOUT_MS, tear it down and report. The user can retry manually.
   const startupTimer = setTimeout(() => {
     if (status.state === 'starting') {
-      const tail = bootBuffer.split('\n').slice(-5).join('\n').trim();
+      const t = tail();
       status.state = 'error';
       status.error =
-        tail ||
-        'Tunnel did not establish within 30 seconds. The bastion may not have SSM access, or the AWS CLI hung. Try again, or check the bastion.';
+        `Tunnel did not establish within ${STARTUP_TIMEOUT_MS / 1000} seconds.` +
+        (t ? `\n\n${t}` : ' The bastion may not have SSM access, or the local port may be taken.');
       broadcast(snapshot(tunnel));
       killTunnelTree(tunnel);
     }
-  }, 30_000);
+  }, STARTUP_TIMEOUT_MS);
 
   proc.on('close', (code) => {
     if (tunnel.killTimer) {
@@ -241,32 +309,35 @@ async function startTunnel(req: TunnelRequest): Promise<TunnelStatus> {
     }
     clearTimeout(startupTimer);
     if (status.state !== 'error') {
-      const tail = bootBuffer.split('\n').slice(-5).join('\n').trim();
       const exitedDuringStartup = status.state === 'starting';
       if (code !== 0 && code !== null) {
         status.state = 'error';
-        status.error = tail || `aws ssm start-session exited with code ${code}`;
+        status.error = tail() || `aws ssm start-session exited with code ${code}`;
       } else if (exitedDuringStartup) {
         // Clean exit before we ever saw "Waiting for connections" — something
         // gave up before binding. Treat as a failure so the dialog shows red
         // rather than a misleading "stopped" green-tinged neutral.
         status.state = 'error';
         status.error =
-          tail || 'aws ssm start-session exited before the tunnel finished establishing.';
+          tail() || 'aws ssm start-session exited before the tunnel finished establishing.';
       } else {
         status.state = 'stopped';
       }
     }
+    tunnel.proc = undefined;
     broadcast(snapshot(tunnel));
 
-    // Drop the entry from the registry once the process is actually gone so the
-    // next tunnel on this port doesn't see a phantom. Errored tunnels we leave
-    // in place briefly so the user can read the message.
-    const delay = status.state === 'error' ? 8000 : 1500;
-    setTimeout(() => {
-      tunnels.delete(id);
-      broadcastRemoval(id);
-    }, delay);
+    // Stopped tunnels drop out of the registry once the process is gone so the
+    // next tunnel on this port doesn't see a phantom. Errored ones stay until
+    // the user retries or dismisses them.
+    if (status.state === 'stopped') {
+      setTimeout(() => {
+        if (tunnels.get(id) === tunnel) {
+          tunnels.delete(id);
+          broadcastRemoval(id);
+        }
+      }, 1500);
+    }
   });
 
   return snapshot(tunnel);
@@ -276,6 +347,54 @@ async function stopTunnel(id: string): Promise<void> {
   const t = tunnels.get(id);
   if (!t) return;
   killTunnelTree(t);
+}
+
+function waitForExit(t: Tunnel, timeoutMs: number): Promise<void> {
+  const proc = t.proc;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    proc.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+function removeEntry(id: string): void {
+  if (tunnels.delete(id)) broadcastRemoval(id);
+}
+
+/** Manually re-run a failed/stopped tunnel with the same parameters. */
+async function retryTunnel(id: string): Promise<TunnelStatus> {
+  const t = tunnels.get(id);
+  if (!t) throw new Error('Tunnel not found — it may have been dismissed.');
+  if (t.status.state === 'running' || t.status.state === 'starting') {
+    throw new Error('Tunnel is still active. Stop it before retrying.');
+  }
+  // Make sure the previous process (if any) has released the port first.
+  killTunnelTree(t);
+  await waitForExit(t, 3500);
+  removeEntry(id);
+  const s = t.status;
+  return startTunnel({
+    profile: s.profile,
+    region: s.region,
+    bastionInstanceId: s.bastionInstanceId,
+    targetHost: s.targetHost,
+    remotePort: s.remotePort,
+    localPort: s.localPort,
+    label: s.label,
+  });
+}
+
+/** Remove a failed/stopped tunnel from the list. */
+function dismissTunnel(id: string): void {
+  const t = tunnels.get(id);
+  if (!t) return;
+  if (t.status.state === 'running' || t.status.state === 'starting') return;
+  killTunnelTree(t);
+  removeEntry(id);
 }
 
 function listTunnels(): TunnelStatus[] {
@@ -290,4 +409,6 @@ export function registerTunnelHandlers(): void {
   ipcMain.handle('tunnel:start', (_e, req: TunnelRequest) => startTunnel(req));
   ipcMain.handle('tunnel:stop', (_e, id: string) => stopTunnel(id));
   ipcMain.handle('tunnel:list', () => listTunnels());
+  ipcMain.handle('tunnel:retry', (_e, id: string) => retryTunnel(id));
+  ipcMain.handle('tunnel:dismiss', (_e, id: string) => dismissTunnel(id));
 }
