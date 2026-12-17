@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Loader2, Network, RotateCcw, Server, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Loader2, Network, RefreshCw, RotateCcw, Server, X, XCircle } from 'lucide-react';
 import { useApp } from '../store';
 import type { Ec2InstanceRef, TunnelRequest, TunnelStatus } from '@shared/types';
 
@@ -65,6 +65,7 @@ export function TunnelDialog({
   const [error, setError] = useState<string | null>(null);
   // Once a tunnel is in flight, we track its id and surface live status from the store.
   const [tunnelId, setTunnelId] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   // Subscribe to the live tunnel state for the tunnel this dialog started.
   // The dialog stays open even after the tunnel reaches `running` so the user
@@ -123,6 +124,36 @@ export function TunnelDialog({
     }
   }
 
+  // Manual retry with the same bastion/port. Nothing retries automatically.
+  async function retry(): Promise<void> {
+    if (!tunnelId) return;
+    setError(null);
+    setRetrying(true);
+    try {
+      const status = await window.awssist.retryTunnel(tunnelId);
+      setTunnelId(status.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  // Back to the form (e.g. to pick another local port); drops the failed entry.
+  function editSettings(): void {
+    if (tunnelId && liveTunnel?.state === 'error') void window.awssist.dismissTunnel(tunnelId);
+    setTunnelId(null);
+    setBusy(false);
+    setError(null);
+  }
+
+  // A failed attempt the user has already seen in this dialog doesn't need to
+  // linger in the Tunnels tab once they close it.
+  function close(): void {
+    if (tunnelId && liveTunnel?.state === 'error') void window.awssist.dismissTunnel(tunnelId);
+    onClose();
+  }
+
   // Once we have a tunnelId, the dialog body switches to the status view.
   const inFlight = tunnelId !== null;
   const finalState = liveTunnel?.state;
@@ -130,7 +161,7 @@ export function TunnelDialog({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center"
-      onClick={busy && !inFlight ? undefined : onClose}
+      onClick={busy && !inFlight ? undefined : close}
     >
       <div
         className="bg-bg-2 border border-border rounded-lg shadow-xl w-[520px] max-w-full"
@@ -141,7 +172,7 @@ export function TunnelDialog({
           <h2 className="text-sm font-semibold flex-1">
             {inFlight ? 'Tunnel status' : 'Start tunnel'}
           </h2>
-          <button className="text-fg-muted hover:text-fg" onClick={onClose}>
+          <button className="text-fg-muted hover:text-fg" onClick={close}>
             <X size={16} />
           </button>
         </div>
@@ -269,10 +300,21 @@ export function TunnelDialog({
           )}
           {inFlight && (
             <>
-              {finalState === 'running' || finalState === 'error' || finalState === 'stopped' ? (
-                <button className="btn-secondary" onClick={onClose}>Close</button>
+              {finalState === 'error' ? (
+                <>
+                  <button className="btn-secondary" onClick={close}>Close</button>
+                  <button className="btn-secondary" disabled={retrying} onClick={editSettings}>
+                    Change port
+                  </button>
+                  <button className="btn-primary" disabled={retrying} onClick={() => void retry()}>
+                    <RefreshCw size={12} className={retrying ? 'animate-spin' : ''} />
+                    {retrying ? 'Retrying…' : 'Retry'}
+                  </button>
+                </>
+              ) : finalState === 'running' || finalState === 'stopped' ? (
+                <button className="btn-secondary" onClick={close}>Close</button>
               ) : (
-                <button className="btn-secondary" disabled onClick={onClose}>
+                <button className="btn-secondary" disabled>
                   Establishing…
                 </button>
               )}
@@ -361,7 +403,7 @@ function StatusBlock({
       <div className="text-xs text-fg-muted mt-1.5">
         Spawning <span className="font-mono">aws ssm start-session</span> and waiting for
         the local listener on <span className="font-mono">127.0.0.1:{localPort}</span> to come up.
-        This usually takes 2–5 seconds.
+        Gives up after 5 seconds — nothing retries automatically.
       </div>
     </div>
   );

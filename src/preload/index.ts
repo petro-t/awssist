@@ -9,8 +9,12 @@ import type {
   Ec2InstanceRef,
   ElastiCacheNodeRef,
   ExecRequest,
+  MqBrokerRef,
   Profile,
   RdsClusterRef,
+  RdsInstanceRef,
+  RdsProxyRef,
+  RedshiftRef,
   SessionState,
   SsoLoginStatus,
   SsoSessionConfig,
@@ -52,6 +56,17 @@ const api: AwssistApi = {
     ipcRenderer.invoke('rds:listClusters', p, r),
   listElastiCacheNodes: (p: string, r: string): Promise<ElastiCacheNodeRef[]> =>
     ipcRenderer.invoke('elasticache:listNodes', p, r),
+  listRdsInstances: (p: string, r: string): Promise<RdsInstanceRef[]> =>
+    ipcRenderer.invoke('rds:listInstances', p, r),
+  listRdsProxies: (p: string, r: string): Promise<RdsProxyRef[]> =>
+    ipcRenderer.invoke('rds:listProxies', p, r),
+  listRedshift: (p: string, r: string): Promise<RedshiftRef[]> =>
+    ipcRenderer.invoke('redshift:list', p, r),
+  listMqBrokers: (p: string, r: string): Promise<MqBrokerRef[]> =>
+    ipcRenderer.invoke('mq:listBrokers', p, r),
+  listResourceLabels: (): Promise<Record<string, string>> => ipcRenderer.invoke('labels:list'),
+  setResourceLabel: (key: string, label: string | undefined) =>
+    ipcRenderer.invoke('labels:set', key, label),
   listBastions: (p: string, r: string): Promise<Ec2InstanceRef[]> =>
     ipcRenderer.invoke('ec2:listBastions', p, r),
   listEc2Instances: (p: string, r: string): Promise<Ec2InstanceRef[]> =>
@@ -68,6 +83,8 @@ const api: AwssistApi = {
     ipcRenderer.invoke('tunnel:start', req),
   stopTunnel: (id: string) => ipcRenderer.invoke('tunnel:stop', id),
   listTunnels: (): Promise<TunnelStatus[]> => ipcRenderer.invoke('tunnel:list'),
+  retryTunnel: (id: string): Promise<TunnelStatus> => ipcRenderer.invoke('tunnel:retry', id),
+  dismissTunnel: (id: string) => ipcRenderer.invoke('tunnel:dismiss', id),
 
   onTunnelUpdate(cb) {
     const handler = (_: unknown, status: TunnelStatus): void => cb(status);

@@ -1,4 +1,5 @@
-import { StopCircle } from 'lucide-react';
+import { useState } from 'react';
+import { RefreshCw, StopCircle, X } from 'lucide-react';
 import { useApp } from '../store';
 import { PageHeader } from '../components/PageHeader';
 import type { TunnelStatus } from '@shared/types';
@@ -11,7 +12,7 @@ export function Tunnels(): JSX.Element {
       <div className="flex-1 overflow-y-auto px-6 py-4">
         {tunnels.length === 0 ? (
           <div className="text-fg-subtle text-sm py-12 text-center">
-            No tunnels yet. Open the <span className="text-fg-muted">RDS / Redis</span> tab to start one.
+            No tunnels yet. Open the <span className="text-fg-muted">Databases &amp; MQ</span> tab to start one.
           </div>
         ) : (
           <div className="grid gap-2">
@@ -26,6 +27,18 @@ export function Tunnels(): JSX.Element {
 }
 
 function TunnelRow({ t }: { t: TunnelStatus }): JSX.Element {
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  async function retry(): Promise<void> {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await window.awssist.retryTunnel(t.id);
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : String(err));
+      setRetrying(false);
+    }
+  }
   const colors: Record<TunnelStatus['state'], string> = {
     starting: 'text-warn',
     running: 'text-ok',
@@ -63,7 +76,31 @@ function TunnelRow({ t }: { t: TunnelStatus }): JSX.Element {
             {t.error}
           </div>
         )}
+        {retryError && (
+          <div className="text-xs text-err mt-2 selectable whitespace-pre-wrap break-words">
+            {retryError}
+          </div>
+        )}
       </div>
+      {t.state === 'error' && (
+        <div className="flex gap-1 shrink-0">
+          <button
+            className="btn-secondary"
+            title="Retry with the same bastion and local port"
+            disabled={retrying}
+            onClick={() => void retry()}
+          >
+            <RefreshCw size={12} className={retrying ? 'animate-spin' : ''} /> Retry
+          </button>
+          <button
+            className="btn-icon text-fg-subtle"
+            title="Dismiss"
+            onClick={() => void window.awssist.dismissTunnel(t.id)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {(t.state === 'running' || t.state === 'starting') && (
         <button
           className="btn-icon text-warn shrink-0"

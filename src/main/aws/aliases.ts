@@ -6,6 +6,8 @@ const ALIAS_PATH = join(homedir(), '.aws', 'awssist.json');
 
 interface AliasFile {
   aliases?: Record<string, string>;
+  /** Custom display labels for RDS/Redis/Redshift/MQ resources, keyed by ARN. */
+  resourceLabels?: Record<string, string>;
 }
 
 async function readFile(): Promise<AliasFile> {
@@ -40,4 +42,18 @@ export async function setAlias(profile: string, alias: string | undefined): Prom
 
 export async function deleteAlias(profile: string): Promise<void> {
   await setAlias(profile, undefined);
+}
+
+export async function readResourceLabels(): Promise<Record<string, string>> {
+  const f = await readFile();
+  return f.resourceLabels ?? {};
+}
+
+export async function setResourceLabel(key: string, label: string | undefined): Promise<void> {
+  const file = await readFile();
+  const labels = file.resourceLabels ?? {};
+  const trimmed = label?.trim();
+  if (trimmed) labels[key] = trimmed;
+  else delete labels[key];
+  await writeFile({ ...file, resourceLabels: labels });
 }

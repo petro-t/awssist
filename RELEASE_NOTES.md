@@ -1,5 +1,53 @@
 # AWSsist Release Notes
 
+## v0.3.0 — tunnels fail fast, resource labels, RDS Proxy / MQ / Redshift · 2026-12-16
+
+Tunnels no longer get stuck when the local port is taken, every resource
+can carry your own label, and the resources tab now finds RDS Proxy,
+Amazon MQ, Redshift and standalone RDS instances.
+
+### Fixes
+
+- **Tunnel stuck in "starting" on a taken port.** The pre-flight check
+  only tried to bind `127.0.0.1:<port>`. On macOS that bind succeeds even
+  when another process listens on the wildcard address or on `::1`, so
+  `session-manager-plugin` was spawned anyway, failed to bind, and kept
+  retrying forever. The check now also tries to connect to `127.0.0.1`
+  and `::1`, and refuses a port already used by another AWSsist tunnel.
+
+### Changed
+
+- **No automatic retry.** A tunnel is killed and marked failed on the
+  first bind failure, "address already in use", or retry/reconnect line
+  in its output.
+- **5-second startup timeout** (was 30 seconds). A tunnel that hasn't
+  come up by then is killed and reported.
+- **Manual retry.** The tunnel dialog offers **Retry** (same bastion and
+  port) and **Change port**. Failed tunnels stay on the Tunnels tab with
+  **Retry** and a dismiss button instead of vanishing after 8 seconds.
+- The **RDS / Redis** tab is now **Databases & MQ**. Each service loads
+  on its own, so a missing permission shows an error in that section
+  instead of blanking the page.
+
+### New
+
+- **Custom labels.** Hover any resource and click the pencil. Labels are
+  stored by ARN in `~/.aws/awssist.json`, so they stay put across
+  profiles, and they become the tunnel's name.
+- **RDS Proxy** — every endpoint (default + custom read-only/read-write).
+- **Amazon MQ** — ActiveMQ and RabbitMQ brokers, one tunnel button per
+  endpoint on each broker instance, plus the web console.
+- **Redshift** — provisioned clusters and Serverless workgroups.
+- **Standalone RDS instances** (non-cluster databases weren't listed
+  before).
+
+Discovering the new services needs these read permissions:
+`rds:DescribeDBProxies`, `rds:DescribeDBProxyEndpoints`,
+`mq:ListBrokers`, `mq:DescribeBroker`, `redshift:DescribeClusters`,
+`redshift-serverless:ListWorkgroups`.
+
+---
+
 ## v0.2.4 — dep detection, shell fallback, remembered tunnel ports · 2026-08-07
 
 Small quality-of-life release for macOS/Linux users on non-Homebrew

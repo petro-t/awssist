@@ -33,8 +33,10 @@ Built with Electron + TypeScript. Runs on macOS, Linux, and Windows.
   `aws ssm start-session` in your terminal.
 - **ECS browser** — clusters → services → tasks → containers. One-click
   `aws ecs execute-command` shell in your terminal.
-- **RDS / Redis tunnels** — discovers Aurora/RDS clusters and ElastiCache
-  endpoints; opens an SSM port-forwarding tunnel via a tagged bastion EC2.
+- **Database & MQ tunnels** — discovers Aurora/RDS clusters and instances,
+  RDS Proxy endpoints, ElastiCache nodes, Redshift (provisioned + serverless)
+  and Amazon MQ brokers; opens an SSM port-forwarding tunnel via a tagged
+  bastion EC2. Each resource can carry your own label.
 - **Tunnel manager** — live state per tunnel, clean teardown that kills the
   whole `aws ssm` + `session-manager-plugin` process group so the local port
   is reusable the moment you click Stop.
@@ -218,8 +220,17 @@ token automatically.
 - One-click container shell — opens `aws ecs execute-command` in the native
   terminal. No PTY emulation in-app, so the session can't freeze or desync.
 
-### RDS / Redis tunnels
+### Databases & MQ tunnels
 
+- Discovers RDS clusters (writer/reader), standalone RDS instances, every
+  RDS Proxy endpoint (default + custom read-only/read-write), ElastiCache
+  nodes, Redshift clusters and Serverless workgroups, and Amazon MQ brokers
+  (each instance's AMQP/OpenWire/STOMP/MQTT/WSS endpoints plus the web
+  console). A service you lack permission for shows its error in its own
+  section without hiding the rest.
+- Hover a resource and click the pencil to give it a custom label. Labels
+  are stored by ARN in `~/.aws/awssist.json`, so they follow the resource
+  across profiles, and are used as the tunnel's name.
 - Auto-detects a bastion EC2 host (tag `Name=*bastion*`). If you have more
   than one, the tunnel dialog gives you a picker.
 - One click on **Writer** / **Reader** / **Tunnel** opens a modal where you
@@ -235,6 +246,12 @@ token automatically.
 - Live status: starting / running / stopped / error.
 - Errors include the tail of the underlying tool output so you can see
   port-in-use / permission-denied / etc.
+- A tunnel that hasn't come up within 5 seconds, or whose output shows a
+  bind failure or retry loop, is killed and marked as failed. Nothing
+  retries automatically: use **Retry** (same bastion and port) or
+  **Change port** in the dialog, or **Retry** / dismiss on the Tunnels tab.
+- Ports are checked before spawning: by another AWSsist tunnel, by a
+  listener on 127.0.0.1 / ::1, or by a wildcard listener.
 
 ### Settings
 
@@ -251,7 +268,7 @@ token automatically.
 | `~/.aws/config` | Profile and SSO session definitions (standard aws CLI file) |
 | `~/.aws/credentials` | Short-lived creds written by "Start session"; static IAM-user keys |
 | `~/.aws/sso/cache/*.json` | SSO access tokens (standard aws CLI cache; shared with `aws` CLI / boto3 / SDKs) |
-| `~/.aws/awssist.json` | Optional friendly **Session Aliases** displayed in the UI |
+| `~/.aws/awssist.json` | Optional friendly **Session Aliases** and custom resource labels displayed in the UI |
 
 AWSsist treats `~/.aws/config` and `~/.aws/credentials` as the source of
 truth. Editing them by hand still works; AWSsist re-reads on every refresh.
