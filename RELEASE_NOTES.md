@@ -1,5 +1,16 @@
 # AWSsist Release Notes
 
+## v0.3.1 — tunnel dialog no longer hangs after Stop · 2026-12-17
+
+### Fixes
+
+- **Tunnel dialog stuck on "Establishing tunnel…" after Stop.** Stopped
+  tunnels are removed from the list about 1.5 seconds after they stop, and
+  the dialog then lost track of its tunnel and fell back to the starting
+  view. The tunnel itself had stopped and freed its port; only the dialog
+  was wrong. It now shows **Tunnel stopped**, with **Close** and
+  **Start again** (back to the form with the same bastion and port).
+
 ## v0.3.0 — tunnels fail fast, resource labels, RDS Proxy / MQ / Redshift · 2026-12-16
 
 Tunnels no longer get stuck when the local port is taken, every resource
