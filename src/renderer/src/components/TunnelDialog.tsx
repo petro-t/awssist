@@ -71,7 +71,22 @@ export function TunnelDialog({
   // The dialog stays open even after the tunnel reaches `running` so the user
   // can read the success confirmation; they close it explicitly via the Close
   // button. The tunnel itself keeps running in the background after close.
-  const liveTunnel = useApp((s) => (tunnelId ? s.tunnels.find((t) => t.id === tunnelId) : undefined));
+  const storeTunnel = useApp((s) => (tunnelId ? s.tunnels.find((t) => t.id === tunnelId) : undefined));
+
+  // Stopped tunnels drop out of the store ~1.5 s after they stop. Keep the last
+  // status we saw so the dialog doesn't fall back to "Establishing…" once the
+  // entry is gone; anything that vanished is, by then, stopped.
+  const [lastSeen, setLastSeen] = useState<TunnelStatus | undefined>(undefined);
+  useEffect(() => {
+    if (storeTunnel) setLastSeen(storeTunnel);
+  }, [storeTunnel]);
+  const liveTunnel: TunnelStatus | undefined =
+    storeTunnel ??
+    (lastSeen && lastSeen.id === tunnelId
+      ? lastSeen.state === 'error'
+        ? lastSeen
+        : { ...lastSeen, state: 'stopped' }
+      : undefined);
 
   // If bastion list shrinks/changes, keep selection valid.
   useEffect(() => {
@@ -311,7 +326,14 @@ export function TunnelDialog({
                     {retrying ? 'Retrying…' : 'Retry'}
                   </button>
                 </>
-              ) : finalState === 'running' || finalState === 'stopped' ? (
+              ) : finalState === 'stopped' ? (
+                <>
+                  <button className="btn-secondary" onClick={close}>Close</button>
+                  <button className="btn-primary" onClick={editSettings}>
+                    <RefreshCw size={12} /> Start again
+                  </button>
+                </>
+              ) : finalState === 'running' ? (
                 <button className="btn-secondary" onClick={close}>Close</button>
               ) : (
                 <button className="btn-secondary" disabled>
