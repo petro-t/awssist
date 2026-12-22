@@ -75,6 +75,13 @@ export interface SsoDeviceAuth {
   pollKey: string;
 }
 
+export interface RemoveSsoSessionResult {
+  /** Profiles that referenced the session and were removed with it. */
+  removedProfiles: string[];
+  /** Profiles that referenced the session and were left in ~/.aws/config. */
+  keptProfiles: string[];
+}
+
 export interface ImportSelection {
   accountId: string;
   accountName?: string;
@@ -276,7 +283,9 @@ export interface AwssistApi {
   addSsoSession(session: SsoSessionConfig): Promise<void>;
   addProfile(profile: Profile): Promise<void>;
   removeProfile(name: string): Promise<void>;
-  removeSsoSession(name: string): Promise<string[]>;
+  /** Remove several profiles at once; backs up ~/.aws/config first. */
+  removeProfiles(names: string[]): Promise<void>;
+  removeSsoSession(name: string, opts?: { removeProfiles?: boolean }): Promise<RemoveSsoSessionResult>;
 
   // Auth
   ssoLogin(profile: string): Promise<{ ok: boolean; message?: string }>;

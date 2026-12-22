@@ -1,5 +1,67 @@
 # AWSsist Release Notes
 
+## v0.3.2 — SSO import as a sync, clean session removal, Linux fixes · 2026-12-22
+
+Importing from an SSO session no longer trips over duplicate names or
+re-imports what you already have, and removing a session can take its
+profiles with it.
+
+### Fixes
+
+- **Import failed with "Duplicate profile names" on multi-role accounts.**
+  Default names were built from the account name alone, so every role of
+  an account got the same name. Accounts with one role now get
+  `<account>`, accounts with several get `<account>-<role>` (e.g.
+  `prod-administrator-access`), and anything still colliding gets `-2`,
+  `-3`, … Taken, duplicate or empty names are flagged on the row before
+  you click Import. ([#6](https://github.com/petro-t/awssist/issues/6))
+- **Discover accounts re-imported existing profiles as duplicates.** A
+  row counted as imported only if its suggested name matched an existing
+  profile, so renamed profiles, or ones made with `aws configure sso`, were
+  offered again. Rows are now matched by session, account ID and role.
+  Import also refuses any name that's taken or any account/role that's
+  already imported, so nothing is overwritten or duplicated.
+  ([#7](https://github.com/petro-t/awssist/issues/7))
+- **Removing an SSO session left its profiles behind.** They stayed in the
+  list but could no longer sign in.
+  ([#8](https://github.com/petro-t/awssist/issues/8))
+- **Broken `.desktop` entry in the Linux AppImage.** It contained a stray
+  `entry=[object Object]` line and a description split across several
+  lines. ([#5](https://github.com/petro-t/awssist/issues/5))
+
+### New
+
+- **Discover accounts works as a sync.** The picker shows
+  `N new · N imported · N no longer available`. Already-imported pairs
+  show their profile name and are marked **Imported**. Profiles whose
+  account/role SSO no longer returns (a revoked permission set, a closed
+  account) are listed under **No longer available**, where you can remove
+  them. Add **Show only new** to hide the rest.
+- **Remove session dialog.** Lists the profiles that use the session and
+  offers **Remove session and N profiles** or **Remove session only**.
+  Removing profiles also clears their cached credentials and aliases,
+  stops their tunnels and ends their active sessions. `~/.aws/config` is
+  first backed up to `~/.aws/config.awssist-bak`.
+- **Orphaned profiles are marked.** Profiles whose SSO session no longer
+  exists get a **session removed** badge, and their group has a
+  **Remove N orphaned profiles** button.
+
+### Changed
+
+- Removing a single profile now also stops its tunnels and ends its
+  session.
+- The SSO session's token in `~/.aws/sso/cache` is deleted when the
+  session is removed.
+
+### Linux
+
+- **Ubuntu 24.04+ crash at startup** ("The SUID sandbox helper binary was
+  found, but is not configured correctly"). This is Ubuntu's AppArmor
+  restriction on user namespaces, not an AWSsist bug. The README now
+  explains it, with an AppArmor profile that fixes it while keeping the
+  sandbox on, and `--no-sandbox` as a last resort.
+  ([#5](https://github.com/petro-t/awssist/issues/5))
+
 ## v0.3.1 — tunnel dialog no longer hangs after Stop · 2026-12-17
 
 ### Fixes

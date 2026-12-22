@@ -401,6 +401,14 @@ function listTunnels(): TunnelStatus[] {
   return Array.from(tunnels.values()).map((t) => snapshot(t));
 }
 
+/** Stop every tunnel that runs under one of these profiles. */
+export function stopTunnelsForProfiles(profiles: string[]): void {
+  const set = new Set(profiles);
+  for (const t of tunnels.values()) {
+    if (set.has(t.status.profile)) killTunnelTree(t);
+  }
+}
+
 export function shutdownAllTunnels(): void {
   for (const t of tunnels.values()) killTunnelTree(t);
 }

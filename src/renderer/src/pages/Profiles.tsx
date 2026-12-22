@@ -56,6 +56,27 @@ export function Profiles(): JSX.Element {
     await refreshProfiles();
   }
 
+  const knownSessions = new Set(ssoSessions.map((s) => s.name));
+  const isOrphan = (p: Profile): boolean => !!p.ssoSession && !knownSessions.has(p.ssoSession);
+
+  async function removeOrphans(session: string, list: Profile[]): Promise<void> {
+    const names = list.map((p) => p.name);
+    if (
+      !confirm(
+        `SSO session "${session}" no longer exists in ~/.aws/config, so these ${names.length} profile(s) can't sign in:\n\n` +
+          `${names.join('\n')}\n\nRemove them? A backup is written to ~/.aws/config.awssist-bak first.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await window.awssist.removeProfiles(names);
+    } catch (err) {
+      alert(String(err));
+    }
+    await refreshProfiles();
+  }
+
   return (
     <>
       <PageHeader title="Profiles" subtitle={`${profiles.length} profiles · ${ssoSessions.length} SSO sessions`}>
@@ -79,10 +100,25 @@ export function Profiles(): JSX.Element {
             ))}
           </section>
         )}
-        {grouped.map(({ session, list }) => (
+        {grouped.map(({ session, list }) => {
+          const orphanGroup = !!session && !knownSessions.has(session);
+          return (
           <section key={session ?? '_other'}>
-            <div className="text-xs uppercase tracking-wider text-fg-subtle mb-2">
-              {session ? `SSO · ${session}` : 'Other'}
+            <div className="text-xs uppercase tracking-wider text-fg-subtle mb-2 flex items-center gap-2">
+              <span>{session ? `SSO · ${session}` : 'Other'}</span>
+              {orphanGroup && (
+                <>
+                  <span className="normal-case tracking-normal text-warn">
+                    session removed — these profiles can&apos;t sign in
+                  </span>
+                  <button
+                    className="ml-auto btn-secondary normal-case tracking-normal text-err"
+                    onClick={() => void removeOrphans(session, list)}
+                  >
+                    <Trash2 size={12} /> Remove {list.length} orphaned profile{list.length === 1 ? '' : 's'}
+                  </button>
+                </>
+              )}
             </div>
             <div className="grid gap-2">
               {list.map((p) => {
@@ -101,6 +137,14 @@ export function Profiles(): JSX.Element {
                           <span className="text-[11px] text-fg-subtle font-mono truncate">{p.name}</span>
                         )}
                         <KindBadge kind={p.kind} />
+                        {isOrphan(p) && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-warn/15 text-warn border border-warn/30"
+                            title={`SSO session "${p.ssoSession}" is not in ~/.aws/config`}
+                          >
+                            session removed
+                          </span>
+                        )}
                         {st?.loggedIn && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-ok/15 text-ok border border-ok/30">
                             SSO valid
@@ -165,7 +209,8 @@ export function Profiles(): JSX.Element {
               })}
             </div>
           </section>
-        ))}
+          );
+        })}
         {profiles.length === 0 && (
           <div className="text-center text-fg-subtle py-16">
             <p className="mb-3">No profiles found in ~/.aws/config.</p>

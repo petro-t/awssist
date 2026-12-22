@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { LogIn, LogOut, Search, Loader2, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { LogIn, LogOut, Search, Loader2, Trash2, X } from 'lucide-react';
 
 const COMMON_REGIONS = [
   'us-east-1',
@@ -20,8 +20,15 @@ const COMMON_REGIONS = [
   'sa-east-1',
 ];
 import { useApp } from '../store';
+import {
+  accountRoleKey,
+  profileBelongsToSession,
+  profilesByAccountRole,
+  suggestProfileNames,
+} from '@shared/sso-import';
 import type {
   ImportSelection,
+  Profile,
   SsoAccountRole,
   SsoSessionConfig,
   SsoSessionStatus,
@@ -37,6 +44,7 @@ export function SsoSessionCard({ session }: { session: SsoSessionConfig }): JSX.
   const [error, setError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<SsoAccountRole[] | null>(null);
   const [picker, setPicker] = useState(false);
+  const [removing, setRemoving] = useState(false);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -88,20 +96,18 @@ export function SsoSessionCard({ session }: { session: SsoSessionConfig }): JSX.
     }
   }
 
-  async function remove(): Promise<void> {
-    const orphanCount = useApp.getState().profiles.filter((p) => p.ssoSession === session.name).length;
-    const msg =
-      orphanCount > 0
-        ? `Remove SSO session "${session.name}"? ${orphanCount} profile(s) reference it and will no longer be able to sign in.`
-        : `Remove SSO session "${session.name}"?`;
-    if (!confirm(msg)) return;
+  async function remove(removeProfiles: boolean): Promise<void> {
     setError(null);
     setBusy(true);
     try {
-      await window.awssist.removeSsoSession(session.name);
+      stopPolling();
+      setDeviceInfo(null);
+      await window.awssist.removeSsoSession(session.name, { removeProfiles });
+      setRemoving(false);
       await refreshProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setRemoving(false);
     } finally {
       setBusy(false);
     }
@@ -185,7 +191,7 @@ export function SsoSessionCard({ session }: { session: SsoSessionConfig }): JSX.
             className="btn-icon text-err/80 hover:text-err"
             title="Remove SSO session"
             disabled={busy}
-            onClick={() => void remove()}
+            onClick={() => setRemoving(true)}
           >
             <Trash2 size={14} />
           </button>
@@ -215,89 +221,201 @@ export function SsoSessionCard({ session }: { session: SsoSessionConfig }): JSX.
         <ImportPicker
           session={session}
           accounts={accounts}
-          existingProfileNames={new Set(profiles.map((p) => p.name))}
+          profiles={profiles}
           defaultRegion="us-east-1"
           onClose={() => setPicker(false)}
+          onProfilesChanged={refreshProfiles}
           onImported={async () => {
             await refreshProfiles();
             setPicker(false);
           }}
         />
       )}
+
+      {removing && (
+        <RemoveSessionDialog
+          session={session}
+          linked={profiles.filter((p) => p.ssoSession === session.name)}
+          busy={busy}
+          onCancel={() => setRemoving(false)}
+          onConfirm={(withProfiles) => void remove(withProfiles)}
+        />
+      )}
     </div>
   );
 }
 
+function RemoveSessionDialog({
+  session,
+  linked,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  session: SsoSessionConfig;
+  linked: Profile[];
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: (removeProfiles: boolean) => void;
+}): JSX.Element {
+  const n = linked.length;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={busy ? undefined : onCancel}>
+      <div
+        className="bg-bg-2 border border-border rounded-lg shadow-xl w-[520px] max-w-full max-h-full flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center px-4 py-3 border-b border-border-muted">
+          <h2 className="text-sm font-semibold flex-1">
+            Remove SSO session <span className="font-mono">{session.name}</span>?
+          </h2>
+          <button className="text-fg-muted hover:text-fg" disabled={busy} onClick={onCancel}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="px-4 py-3 text-sm text-fg-muted space-y-3 overflow-y-auto">
+          {n === 0 ? (
+            <p>No profiles reference this session.</p>
+          ) : (
+            <>
+              <p>
+                {n} profile{n === 1 ? '' : 's'} sign{n === 1 ? 's' : ''} in through this session. If you keep{' '}
+                {n === 1 ? 'it' : 'them'}, {n === 1 ? 'it' : 'they'} will no longer be able to sign in.
+              </p>
+              <ul className="max-h-48 overflow-y-auto rounded border border-border-muted bg-bg-1 px-3 py-2 text-xs font-mono selectable">
+                {linked.map((p) => (
+                  <li key={p.name} className="py-0.5">
+                    {p.name}
+                    {p.ssoAccountId && (
+                      <span className="text-fg-subtle"> · {p.ssoAccountId}/{p.ssoRoleName}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-fg-subtle">
+                Removing the profiles also clears their cached credentials and aliases and stops their tunnels.{' '}
+                <span className="font-mono">~/.aws/config</span> is backed up to{' '}
+                <span className="font-mono">~/.aws/config.awssist-bak</span> first.
+              </p>
+            </>
+          )}
+        </div>
+        <div className="px-4 py-3 border-t border-border-muted flex justify-end gap-2">
+          <button className="btn-secondary" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+          {n > 0 && (
+            <button className="btn-secondary" disabled={busy} onClick={() => onConfirm(false)}>
+              Remove session only
+            </button>
+          )}
+          <button
+            className="btn-primary bg-err hover:bg-err/90 text-white"
+            disabled={busy}
+            onClick={() => onConfirm(true)}
+          >
+            {busy && <Loader2 size={14} className="animate-spin" />}
+            {n > 0 ? `Remove session and ${n} profile${n === 1 ? '' : 's'}` : 'Remove session'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type RowStatus = 'new' | 'imported';
+
+type PickerRow = SsoAccountRole & {
+  key: string;
+  status: RowStatus;
+  profileName: string;
+  region: string;
+  selected: boolean;
+};
+
 function ImportPicker({
   session,
   accounts,
-  existingProfileNames,
+  profiles,
   defaultRegion,
   onClose,
   onImported,
+  onProfilesChanged,
 }: {
   session: SsoSessionConfig;
   accounts: SsoAccountRole[];
-  existingProfileNames: Set<string>;
+  profiles: Profile[];
   defaultRegion: string;
   onClose: () => void;
   onImported: () => Promise<void>;
+  onProfilesChanged: () => Promise<void>;
 }): JSX.Element {
-  type Row = SsoAccountRole & { key: string; profileName: string; region: string; selected: boolean; conflict: boolean };
-
-  const init = (): Row[] =>
-    accounts.map((a) => {
-      const slug = (a.accountName ?? a.accountId).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
-      const profileName = slug;
-      return {
-        ...a,
-        key: `${a.accountId}:${a.roleName}`,
-        profileName,
-        region: defaultRegion,
-        selected: !existingProfileNames.has(profileName),
-        conflict: existingProfileNames.has(profileName),
-      };
+  // Rows are computed once, from the profiles that existed when the picker
+  // opened: an account/role pair counts as imported when a profile of this
+  // session already points at it, whatever that profile is called.
+  const init = (): PickerRow[] => {
+    const imported = profilesByAccountRole(profiles, session);
+    const fresh = accounts.filter((a) => !imported.has(accountRoleKey(a)));
+    const suggested = suggestProfileNames(fresh, profiles.map((p) => p.name));
+    return accounts.map((a) => {
+      const key = accountRoleKey(a);
+      const existing = imported.get(key);
+      return existing
+        ? { ...a, key, status: 'imported', profileName: existing.name, region: existing.region ?? defaultRegion, selected: false }
+        : { ...a, key, status: 'new', profileName: suggested.get(key) ?? a.accountId, region: defaultRegion, selected: true };
     });
+  };
 
-  const [rows, setRows] = useState<Row[]>(init);
+  const [rows, setRows] = useState<PickerRow[]>(init);
   const [bulkRegion, setBulkRegion] = useState<string>(defaultRegion);
+  const [onlyNew, setOnlyNew] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [staleSelected, setStaleSelected] = useState<Set<string>>(new Set());
+
+  const existingNames = useMemo(() => new Set(profiles.map((p) => p.name)), [profiles]);
+
+  // Local profiles of this session whose account/role SSO no longer returns
+  // (revoked permission set, closed account…). Derived from live props so the
+  // list shrinks after removal.
+  const stale = useMemo(() => {
+    const available = new Set(accounts.map(accountRoleKey));
+    return profiles
+      .filter((p) => profileBelongsToSession(p, session))
+      .filter((p) => !available.has(accountRoleKey({ accountId: p.ssoAccountId!, roleName: p.ssoRoleName! })))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [profiles, accounts, session]);
+
+  const newRows = rows.filter((r) => r.status === 'new');
+  const importedCount = rows.length - newRows.length;
+  const selected = newRows.filter((r) => r.selected);
+
+  // Per-row validation, so problems show where they are instead of only after Import.
+  const nameCounts = new Map<string, number>();
+  for (const r of selected) nameCounts.set(r.profileName, (nameCounts.get(r.profileName) ?? 0) + 1);
+  function rowProblem(r: PickerRow): string | null {
+    if (r.status !== 'new' || !r.selected) return null;
+    if (!r.profileName.trim()) return 'enter a profile name';
+    if (/\s/.test(r.profileName)) return 'profile names cannot contain spaces';
+    if (existingNames.has(r.profileName)) return 'already exists in ~/.aws/config';
+    if ((nameCounts.get(r.profileName) ?? 0) > 1) return 'same name as another selected row';
+    return null;
+  }
+  const invalidCount = selected.filter((r) => rowProblem(r) !== null).length;
 
   function applyBulkRegion(region: string): void {
     setBulkRegion(region);
-    setRows((rs) => rs.map((r) => ({ ...r, region })));
+    setRows((rs) => rs.map((r) => (r.status === 'new' ? { ...r, region } : r)));
   }
 
-  function update(key: string, patch: Partial<Row>): void {
-    setRows((rs) =>
-      rs.map((r) => {
-        if (r.key !== key) return r;
-        const next = { ...r, ...patch };
-        if (patch.profileName !== undefined) {
-          next.conflict = existingProfileNames.has(next.profileName);
-        }
-        return next;
-      }),
-    );
+  function update(key: string, patch: Partial<PickerRow>): void {
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   }
-
-  const selected = rows.filter((r) => r.selected);
-  const hasConflict = selected.some((r) => r.conflict);
-  const duplicates = (() => {
-    const seen = new Map<string, number>();
-    for (const r of selected) seen.set(r.profileName, (seen.get(r.profileName) ?? 0) + 1);
-    return [...seen.entries()].filter(([, n]) => n > 1).map(([n]) => n);
-  })();
 
   async function submit(): Promise<void> {
     setError(null);
-    if (duplicates.length > 0) {
-      setError(`Duplicate profile names: ${duplicates.join(', ')}`);
-      return;
-    }
-    if (hasConflict) {
-      setError('Some selected profiles already exist — rename or deselect them first.');
+    if (invalidCount > 0) {
+      setError(`${invalidCount} selected row${invalidCount === 1 ? ' needs' : 's need'} a different profile name.`);
       return;
     }
     setBusy(true);
@@ -318,20 +436,58 @@ function ImportPicker({
     }
   }
 
+  async function removeStale(): Promise<void> {
+    const names = [...staleSelected];
+    if (names.length === 0) return;
+    if (
+      !confirm(
+        `Remove ${names.length} profile${names.length === 1 ? '' : 's'} from ~/.aws/config?\n\n${names.join('\n')}\n\n` +
+          'A backup is written to ~/.aws/config.awssist-bak first.',
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await window.awssist.removeProfiles(names);
+      setStaleSelected(new Set());
+      await onProfilesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const visible = onlyNew ? newRows : rows;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-6" onClick={onClose}>
       <div
-        className="bg-bg-2 border border-border rounded-lg w-[820px] max-w-full max-h-full flex flex-col overflow-hidden"
+        className="bg-bg-2 border border-border rounded-lg w-[860px] max-w-full max-h-full flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-border-muted flex items-center gap-3">
-          <h2 className="text-sm font-semibold flex-1">
-            Import accounts from <span className="font-mono">{session.name}</span>
-          </h2>
+          <div className="flex-1 min-w-0">
+            <h2 className="text-sm font-semibold">
+              Import accounts from <span className="font-mono">{session.name}</span>
+            </h2>
+            <div className="text-[11px] text-fg-subtle mt-0.5">
+              {newRows.length} new · {importedCount} imported
+              {stale.length > 0 && <span className="text-warn"> · {stale.length} no longer available</span>}
+            </div>
+          </div>
+          {importedCount > 0 && (
+            <label className="text-xs text-fg-muted flex items-center gap-1.5 shrink-0">
+              <input type="checkbox" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />
+              Show only new
+            </label>
+          )}
           <label className="text-xs text-fg-muted flex items-center gap-2 shrink-0">
-            Region for all
+            Region for new
             <select
-              className="input w-[180px]"
+              className="input w-[160px]"
               value={bulkRegion}
               onChange={(e) => applyBulkRegion(e.target.value)}
             >
@@ -340,7 +496,7 @@ function ImportPicker({
               ))}
             </select>
           </label>
-          <div className="text-xs text-fg-subtle">{selected.length}/{rows.length} selected</div>
+          <div className="text-xs text-fg-subtle shrink-0">{selected.length}/{newRows.length} selected</div>
         </div>
 
         <div className="flex-1 overflow-y-auto">
@@ -350,9 +506,10 @@ function ImportPicker({
                 <th className="px-3 py-2 w-8">
                   <input
                     type="checkbox"
-                    checked={rows.length > 0 && rows.every((r) => r.selected)}
+                    disabled={newRows.length === 0}
+                    checked={newRows.length > 0 && newRows.every((r) => r.selected)}
                     onChange={(e) =>
-                      setRows((rs) => rs.map((r) => ({ ...r, selected: e.target.checked })))
+                      setRows((rs) => rs.map((r) => (r.status === 'new' ? { ...r, selected: e.target.checked } : r)))
                     }
                   />
                 </th>
@@ -363,47 +520,110 @@ function ImportPicker({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-b border-border-muted/40 align-top">
-                  <td className="px-3 py-3">
-                    <input
-                      type="checkbox"
-                      checked={r.selected}
-                      onChange={(e) => update(r.key, { selected: e.target.checked })}
-                    />
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <div className="text-fg">{r.accountName ?? '(unnamed)'}</div>
-                    <div className="text-[11px] text-fg-subtle font-mono selectable">{r.accountId}</div>
-                  </td>
-                  <td className="px-3 py-1.5 font-mono text-xs text-fg-muted">{r.roleName}</td>
-                  <td className="px-3 py-1.5">
-                    <input
-                      className={`input ${r.conflict ? 'border-warn/60' : ''}`}
-                      value={r.profileName}
-                      onChange={(e) => update(r.key, { profileName: e.target.value })}
-                    />
-                    {r.conflict && (
-                      <div className="text-[10px] text-warn mt-0.5">already exists in ~/.aws/config</div>
-                    )}
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <select
-                      className="input w-full min-w-[150px]"
-                      value={r.region}
-                      onChange={(e) => update(r.key, { region: e.target.value })}
-                    >
-                      {COMMON_REGIONS.map((reg) => (
-                        <option key={reg} value={reg}>{reg}</option>
-                      ))}
-                    </select>
-                  </td>
-                </tr>
-              ))}
+              {visible.map((r) => {
+                const problem = rowProblem(r);
+                const imported = r.status === 'imported';
+                return (
+                  <tr key={r.key} className={`border-b border-border-muted/40 align-top ${imported ? 'opacity-60' : ''}`}>
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        disabled={imported}
+                        checked={r.selected}
+                        onChange={(e) => update(r.key, { selected: e.target.checked })}
+                      />
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <div className="text-fg">{r.accountName ?? '(unnamed)'}</div>
+                      <div className="text-[11px] text-fg-subtle font-mono selectable">{r.accountId}</div>
+                    </td>
+                    <td className="px-3 py-1.5 font-mono text-xs text-fg-muted">{r.roleName}</td>
+                    <td className="px-3 py-1.5">
+                      {imported ? (
+                        <div className="flex items-center gap-2 py-1.5">
+                          <span className="font-mono text-xs text-fg selectable">{r.profileName}</span>
+                          <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-ok/15 text-ok border border-ok/30">
+                            imported
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <input
+                            className={`input ${problem ? 'border-warn/60' : ''}`}
+                            value={r.profileName}
+                            onChange={(e) => update(r.key, { profileName: e.target.value })}
+                          />
+                          {problem && <div className="text-[10px] text-warn mt-0.5">{problem}</div>}
+                        </>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      {imported ? (
+                        <div className="text-xs text-fg-muted py-1.5">{r.region}</div>
+                      ) : (
+                        <select
+                          className="input w-full min-w-[150px]"
+                          value={r.region}
+                          onChange={(e) => update(r.key, { region: e.target.value })}
+                        >
+                          {COMMON_REGIONS.map((reg) => (
+                            <option key={reg} value={reg}>{reg}</option>
+                          ))}
+                        </select>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           {rows.length === 0 && (
             <div className="text-center text-fg-subtle py-12">No accounts available under this SSO session.</div>
+          )}
+          {rows.length > 0 && visible.length === 0 && (
+            <div className="text-center text-fg-subtle py-12">Everything in this session is already imported.</div>
+          )}
+
+          {stale.length > 0 && (
+            <div className="m-4 rounded border border-warn/40 bg-warn/5">
+              <div className="px-3 py-2 flex items-center gap-3 border-b border-warn/20">
+                <div className="flex-1">
+                  <div className="text-xs font-semibold text-warn">No longer available</div>
+                  <div className="text-[11px] text-fg-subtle">
+                    These profiles use this session, but SSO no longer returns their account/role. They can&apos;t sign in.
+                  </div>
+                </div>
+                <button
+                  className="btn-secondary text-err"
+                  disabled={busy || staleSelected.size === 0}
+                  onClick={() => void removeStale()}
+                >
+                  <Trash2 size={12} /> Remove {staleSelected.size || ''}
+                </button>
+              </div>
+              <ul className="px-3 py-1.5 text-xs">
+                {stale.map((p) => (
+                  <li key={p.name} className="flex items-center gap-2 py-1">
+                    <input
+                      type="checkbox"
+                      checked={staleSelected.has(p.name)}
+                      onChange={(e) =>
+                        setStaleSelected((cur) => {
+                          const next = new Set(cur);
+                          if (e.target.checked) next.add(p.name);
+                          else next.delete(p.name);
+                          return next;
+                        })
+                      }
+                    />
+                    <span className="font-mono text-fg selectable">{p.name}</span>
+                    <span className="font-mono text-fg-subtle">
+                      {p.ssoAccountId}/{p.ssoRoleName}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
 
@@ -415,14 +635,14 @@ function ImportPicker({
 
         <div className="px-4 py-3 border-t border-border-muted flex justify-end gap-2">
           <button className="btn-secondary" disabled={busy} onClick={onClose}>
-            Cancel
+            {selected.length === 0 ? 'Close' : 'Cancel'}
           </button>
           <button
             className="btn-primary"
-            disabled={busy || selected.length === 0}
+            disabled={busy || selected.length === 0 || invalidCount > 0}
             onClick={() => void submit()}
           >
-            {busy ? 'Importing…' : `Import ${selected.length}`}
+            {busy ? 'Working…' : `Import ${selected.length}`}
           </button>
         </div>
       </div>

@@ -3,10 +3,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import ini from 'ini';
 import type { Profile, ProfileKind, SsoSessionConfig } from '@shared/types';
-import { deleteAlias, readAliases, setAlias } from './aliases';
+import { deleteAliases, readAliases, setAlias } from './aliases';
 
 const CONFIG_PATH = join(homedir(), '.aws', 'config');
 const CREDENTIALS_PATH = join(homedir(), '.aws', 'credentials');
+const CONFIG_BACKUP_PATH = `${CONFIG_PATH}.awssist-bak`;
 
 async function readIni(path: string): Promise<Record<string, Record<string, string>>> {
   try {
@@ -133,31 +134,80 @@ export async function upsertProfile(p: Profile): Promise<void> {
   await setAlias(p.name, p.alias);
 }
 
-export async function removeProfile(name: string): Promise<void> {
-  const parsed = await readIni(CONFIG_PATH);
-  const key = name === 'default' ? 'default' : `profile ${name}`;
-  delete parsed[key];
-  await writeIni(CONFIG_PATH, parsed);
-  await removeCredentialEntry(name).catch(() => {});
-  await deleteAlias(name);
+function profileSectionKey(name: string): string {
+  return name === 'default' ? 'default' : `profile ${name}`;
 }
 
-export async function removeSsoSession(name: string): Promise<string[]> {
+/** Copy ~/.aws/config to ~/.aws/config.awssist-bak before a bulk change. */
+export async function backupConfig(): Promise<string | null> {
+  try {
+    await fs.copyFile(CONFIG_PATH, CONFIG_BACKUP_PATH);
+    await fs.chmod(CONFIG_BACKUP_PATH, 0o600);
+    return CONFIG_BACKUP_PATH;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Remove profiles from ~/.aws/config together with their cached short-term
+ * credentials in ~/.aws/credentials and their display aliases. One write per
+ * file regardless of how many profiles are removed.
+ */
+export async function removeProfiles(names: string[]): Promise<void> {
+  if (names.length === 0) return;
+  const parsed = await readIni(CONFIG_PATH);
+  for (const name of names) delete parsed[profileSectionKey(name)];
+  await writeIni(CONFIG_PATH, parsed);
+
+  const creds = await readIni(CREDENTIALS_PATH).catch(() => ({}) as Record<string, Record<string, string>>);
+  if (names.some((n) => n in creds)) {
+    for (const name of names) delete creds[name];
+    await writeIni(CREDENTIALS_PATH, creds).catch(() => {});
+  }
+  await deleteAliases(names);
+}
+
+export async function removeProfile(name: string): Promise<void> {
+  await removeProfiles([name]);
+}
+
+/**
+ * Remove the `[sso-session <name>]` block. With `removeProfiles`, also remove
+ * every profile that references the session (see removeProfiles()), after
+ * backing up ~/.aws/config. Returns the names of the profiles that referenced
+ * the session, whether or not they were removed.
+ */
+export async function removeSsoSession(
+  name: string,
+  opts: { removeProfiles?: boolean } = {},
+): Promise<string[]> {
   const parsed = await readIni(CONFIG_PATH);
   const key = `sso-session ${name}`;
   if (!parsed[key]) return [];
-  delete parsed[key];
 
-  const orphaned: string[] = [];
+  const linked: string[] = [];
   for (const [k, v] of Object.entries(parsed)) {
     if (typeof v !== 'object' || v === null) continue;
     const section = v as Record<string, string>;
-    if (section.sso_session === name) {
-      orphaned.push(k.startsWith('profile ') ? k.slice('profile '.length) : k);
+    if (section.sso_session === name && (k === 'default' || k.startsWith('profile '))) {
+      linked.push(k.startsWith('profile ') ? k.slice('profile '.length).trim() : k);
     }
   }
-  await writeIni(CONFIG_PATH, parsed);
-  return orphaned;
+
+  if (opts.removeProfiles && linked.length > 0) {
+    await backupConfig();
+    await removeProfiles(linked);
+    // removeProfiles rewrote the file — re-read before dropping the session block.
+    const fresh = await readIni(CONFIG_PATH);
+    delete fresh[key];
+    await writeIni(CONFIG_PATH, fresh);
+  } else {
+    delete parsed[key];
+    await writeIni(CONFIG_PATH, parsed);
+  }
+  return linked;
 }
 
 export async function readCredentials(): Promise<Record<string, Record<string, string>>> {

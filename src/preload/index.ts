@@ -27,7 +27,9 @@ const api: AwssistApi = {
   addSsoSession: (s: SsoSessionConfig) => ipcRenderer.invoke('profiles:addSsoSession', s),
   addProfile: (p: Profile) => ipcRenderer.invoke('profiles:upsert', p),
   removeProfile: (n: string) => ipcRenderer.invoke('profiles:remove', n),
-  removeSsoSession: (n: string) => ipcRenderer.invoke('profiles:removeSsoSession', n),
+  removeProfiles: (names: string[]) => ipcRenderer.invoke('profiles:removeMany', names),
+  removeSsoSession: (n: string, opts?: { removeProfiles?: boolean }) =>
+    ipcRenderer.invoke('profiles:removeSsoSession', n, opts),
 
   ssoLogin: (profile: string) => ipcRenderer.invoke('sso:login', profile),
   ssoStatus: (profile: string): Promise<SsoLoginStatus> => ipcRenderer.invoke('sso:status', profile),

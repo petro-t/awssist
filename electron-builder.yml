@@ -65,16 +65,13 @@ linux:
     - target: AppImage
       arch: [x64, arm64]
   synopsis: Desktop AWS account & session manager
-  description: |
-    AWSsist is a profile manager for AWS — sign in via SSO once, then browse
-    ECS / EC2 / RDS / Redis resources across accounts. One-click SSM
-    port-forwarding tunnels and SSM/ECS shell sessions in your terminal.
-  desktop:
-    entry:
-      Name: AWSsist
-      Comment: AWS Profile Management Assistant
-      Categories: Development;Utility;
-      StartupWMClass: AWSsist
+  # Single line on purpose: electron-builder also writes this as the .desktop
+  # file's Comment=, where a line break corrupts the entry.
+  description: "AWS profile manager: SSO sign-in, cross-account ECS/EC2/RDS/Redis browsing, SSM tunnels and shells."
+  # No `desktop:` block. electron-builder 25 spreads it verbatim into the
+  # .desktop file (a nested `entry:` became `entry=[object Object]`), and its
+  # defaults already give Name=AWSsist and StartupWMClass=AWSsist; Comment and
+  # Categories come from `description` and `category` above.
 appImage:
   artifactName: ${productName}-${version}-${arch}.${ext}
 deb:
