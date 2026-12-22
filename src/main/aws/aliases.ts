@@ -44,6 +44,14 @@ export async function deleteAlias(profile: string): Promise<void> {
   await setAlias(profile, undefined);
 }
 
+export async function deleteAliases(profiles: string[]): Promise<void> {
+  const file = await readFile();
+  const aliases = file.aliases ?? {};
+  if (!profiles.some((p) => p in aliases)) return;
+  for (const p of profiles) delete aliases[p];
+  await writeFile({ ...file, aliases });
+}
+
 export async function readResourceLabels(): Promise<Record<string, string>> {
   const f = await readFile();
   return f.resourceLabels ?? {};

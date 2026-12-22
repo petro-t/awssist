@@ -15,6 +15,7 @@ import {
 } from '../aws/sso-device';
 import { invalidateCredentialsCache } from '../aws/credentials';
 import { sts } from '../aws/client';
+import { accountRoleKey, profilesByAccountRole } from '@shared/sso-import';
 import type { ImportSelection, SessionState, SsoLoginStatus } from '@shared/types';
 
 const activeSessions = new Map<string, SessionState>();
@@ -253,7 +254,48 @@ async function openConsole(profileName: string): Promise<void> {
   void profile;
 }
 
+/**
+ * Forget the in-memory session and cached credentials of profiles that were
+ * just removed from ~/.aws/config. Their ~/.aws/credentials entries are
+ * removed by removeProfiles() itself.
+ */
+export function forgetProfiles(names: string[]): void {
+  let changed = false;
+  for (const name of names) {
+    invalidateCredentialsCache(name);
+    if (activeSessions.delete(name)) changed = true;
+  }
+  if (changed) broadcastSessions();
+}
+
+/**
+ * Write the selected account/role pairs as profiles. Refuses — rather than
+ * silently overwriting or duplicating — when a name is already taken or the
+ * same session/account/role is already imported under another name.
+ */
 async function importSsoProfiles(session: string, selections: ImportSelection[]): Promise<void> {
+  const { profiles, ssoSessions } = await readConfig();
+  const sessionConfig = ssoSessions.find((s) => s.name === session);
+  if (!sessionConfig) throw new Error(`SSO session not found in ~/.aws/config: ${session}`);
+
+  const byName = new Set(profiles.map((p) => p.name));
+  const byIdentity = profilesByAccountRole(profiles, sessionConfig);
+  const problems: string[] = [];
+  const batchNames = new Set<string>();
+  const batchKeys = new Set<string>();
+  for (const sel of selections) {
+    const key = accountRoleKey(sel);
+    const existing = byIdentity.get(key);
+    if (existing) problems.push(`${sel.accountId}/${sel.roleName} is already imported as "${existing.name}"`);
+    else if (byName.has(sel.profileName)) problems.push(`profile "${sel.profileName}" already exists`);
+    if (batchNames.has(sel.profileName)) problems.push(`profile name "${sel.profileName}" is used more than once`);
+    if (batchKeys.has(key)) problems.push(`${sel.accountId}/${sel.roleName} is selected more than once`);
+    if (!sel.profileName.trim()) problems.push(`${sel.accountId}/${sel.roleName} has an empty profile name`);
+    batchNames.add(sel.profileName);
+    batchKeys.add(key);
+  }
+  if (problems.length > 0) throw new Error(`Nothing was imported: ${problems.join('; ')}.`);
+
   for (const sel of selections) {
     await upsertProfile({
       name: sel.profileName,
