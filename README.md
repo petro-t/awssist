@@ -159,6 +159,47 @@ it doesn't install, just run it from anywhere.
    one, make sure it's on your `PATH` or symlink it to one of the supported
    names.
 
+#### Ubuntu 24.04+: "The SUID sandbox helper binary was found, but is not configured correctly"
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`). Chromium, and so Electron,
+needs a user namespace for its renderer sandbox. Without one it falls back to
+the SUID `chrome-sandbox` helper, which can never be root-owned inside an
+AppImage mount, so the app aborts at startup with:
+
+```
+FATAL:setuid_sandbox_host.cc(...)] The SUID sandbox helper binary was found, but is not configured correctly.
+```
+
+**Recommended fix (keeps the sandbox on):** allow user namespaces for AWSsist
+with an AppArmor profile, the same way Ubuntu ships profiles for Chrome and
+VS Code:
+
+```sh
+sudo tee /etc/apparmor.d/awssist >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile awssist /tmp/.mount_*/awssist flags=(unconfined) {
+  userns,
+  include if exists <local/awssist>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/awssist
+```
+
+The path matches the AppImage's temporary mount. If you run AWSsist from
+somewhere else (a `.deb` install under `/opt/AWSsist/awssist`, or an
+AppImage integration tool that extracts it), put that executable path in the
+`profile` line instead.
+
+**Last resort:** launch with `./AWSsist-*.AppImage --no-sandbox`. This works
+but turns off Chromium's renderer sandbox for an app that handles AWS
+credentials, so prefer the AppArmor profile. (The `.desktop` entry inside the
+AppImage already passes `--no-sandbox`, which is why launching from an
+AppImage integration menu entry may work while running the file directly
+does not.)
+
 A native `.deb` (Debian/Ubuntu) can be built on a Linux host with
 `npm run dist:linux:full`. We don't ship one with releases because the
 upstream packager (`fpm`) produces broken archives when cross-compiled from
